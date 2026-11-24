@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import ExcelJS from 'exceljs';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Filter, Download, Mail, X, Send, Loader2,
@@ -965,6 +964,8 @@ export const ClinicsView = ({ apiClinics, clinicsLoading, onImpersonate, onRefre
         ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3, column: COLS.length } };
       };
 
+      // exceljs (~1 MB) se descarga solo al exportar, no al abrir la vista.
+      const { default: ExcelJS } = await import('exceljs');
       const wb = new ExcelJS.Workbook();
       wb.creator  = 'WellQ Admin';
       wb.created  = new Date();
