@@ -37,6 +37,7 @@ from app.db.mongodb import init_mongodb, close_mongodb, ensure_mongodb_indexes
 from app.services.sync_scheduler import start_scheduler, shutdown_scheduler
 from app.services import telemetry_service as telemetry_service  # Recomendación #5
 from app.middleware.telemetry import telemetry_middleware       # Recomendación #5
+from app.middleware.compression import SelectiveGZipMiddleware    # Optimización de carga
 
 # Imports de todos los routers desde app.routers
 from app.routers import (
@@ -194,6 +195,10 @@ app.add_middleware(
 # los despache. Por eso OPTIONS está fuera de TRACKED_METHODS: no queremos
 # inflar el RPM con handshakes que no son tráfico real.
 app.middleware("http")(telemetry_middleware)
+
+# Optimización de carga — comprime con gzip las respuestas JSON de más de 1 KB.
+# Excluye las conexiones SSE (Accept: text/event-stream). Ver app/middleware/compression.py
+app.add_middleware(SelectiveGZipMiddleware)
 
 # Registro de routers existentes
 app.include_router(auth.router)
