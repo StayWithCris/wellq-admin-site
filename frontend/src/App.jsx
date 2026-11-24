@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react';
 import {
   LayoutDashboard, Building2, DollarSign, BarChart3,
   Settings, Server, Package, Bell, Search, ChevronDown,
@@ -9,16 +9,19 @@ import {
 import { toast } from 'sonner';
 
 import { apiFetch, API_BASE } from './api/client';
-import { OverviewView }    from './views/OverviewView';
-import { ClinicsView }     from './views/ClinicsView';
-import { FinancialsView }  from './views/FinancialsView';
-import { PlatformOpsView } from './views/PlatformOpsView';
-import { AnalyticsView }   from './views/AnalyticsView';
-import { PlansView }       from './views/PlansView';
-import { SettingsView }    from './views/SettingsView';
-import { SupportView }     from './views/SupportView';
-import { AuditCenterView } from './views/AuditCenterView';
-import ClinicPortalPage    from './views/ClinicPortalPage';
+// Carga diferida de vistas: cada vista se descarga solo cuando se abre, así la
+// primera carga no baja el código (ni librerías como Excel o gráficos) de todo el panel.
+const named = (loader, name) => lazy(() => loader().then((m) => ({ default: m[name] })));
+const OverviewView    = named(() => import('./views/OverviewView'), 'OverviewView');
+const ClinicsView     = named(() => import('./views/ClinicsView'), 'ClinicsView');
+const FinancialsView  = named(() => import('./views/FinancialsView'), 'FinancialsView');
+const PlatformOpsView = named(() => import('./views/PlatformOpsView'), 'PlatformOpsView');
+const AnalyticsView   = named(() => import('./views/AnalyticsView'), 'AnalyticsView');
+const PlansView       = named(() => import('./views/PlansView'), 'PlansView');
+const SettingsView    = named(() => import('./views/SettingsView'), 'SettingsView');
+const SupportView     = named(() => import('./views/SupportView'), 'SupportView');
+const AuditCenterView = named(() => import('./views/AuditCenterView'), 'AuditCenterView');
+const ClinicPortalPage = lazy(() => import('./views/ClinicPortalPage'));
 
 import LoginPage from "./components/login/LoginPage";
 
@@ -894,6 +897,15 @@ const Topbar = ({
   );
 };
 
+// Indicador mientras se descarga el código de una vista (carga diferida).
+function ViewFallback() {
+  return (
+    <div className="flex items-center justify-center min-h-[40vh]" role="status" aria-live="polite">
+      <div className="w-8 h-8 rounded-full border-2 border-wellq-cyan/30 border-t-wellq-cyan animate-spin" />
+    </div>
+  );
+}
+
 // ── App ──────────────────────────────────────────────────────────────────────
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(
@@ -1102,7 +1114,11 @@ export default function App() {
   const visibleW = open ? SIDEBAR_W : SIDEBAR_COL;
 
   if (window.location.pathname === '/clinic-portal') {
-    return <ClinicPortalPage />;
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <ClinicPortalPage />
+      </Suspense>
+    );
   }
 
   if (!isAuthenticated) {
@@ -1337,7 +1353,7 @@ export default function App() {
         />
         <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto overflow-x-hidden relative main-scroll focus:outline-none">
           <div key={view} className="p-8 anim-view">
-            {renderView()}
+            <Suspense fallback={<ViewFallback />}>{renderView()}</Suspense>
           </div>
         </main>
       </div>
