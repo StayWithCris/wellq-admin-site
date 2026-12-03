@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react';
 import {
   LayoutDashboard, Building2, DollarSign, BarChart3,
   Settings, Server, Package, Bell, Search, ChevronDown,
@@ -9,16 +9,19 @@ import {
 import { toast } from 'sonner';
 
 import { apiFetch, API_BASE } from './api/client';
-import { OverviewView }    from './views/OverviewView';
-import { ClinicsView }     from './views/ClinicsView';
-import { FinancialsView }  from './views/FinancialsView';
-import { PlatformOpsView } from './views/PlatformOpsView';
-import { AnalyticsView }   from './views/AnalyticsView';
-import { PlansView }       from './views/PlansView';
-import { SettingsView }    from './views/SettingsView';
-import { SupportView }     from './views/SupportView';
-import { AuditCenterView } from './views/AuditCenterView';
-import ClinicPortalPage    from './views/ClinicPortalPage';
+// Carga diferida de vistas: cada vista se descarga solo cuando se abre, así la
+// primera carga no baja el código (ni librerías como Excel o gráficos) de todo el panel.
+const named = (loader, name) => lazy(() => loader().then((m) => ({ default: m[name] })));
+const OverviewView    = named(() => import('./views/OverviewView'), 'OverviewView');
+const ClinicsView     = named(() => import('./views/ClinicsView'), 'ClinicsView');
+const FinancialsView  = named(() => import('./views/FinancialsView'), 'FinancialsView');
+const PlatformOpsView = named(() => import('./views/PlatformOpsView'), 'PlatformOpsView');
+const AnalyticsView   = named(() => import('./views/AnalyticsView'), 'AnalyticsView');
+const PlansView       = named(() => import('./views/PlansView'), 'PlansView');
+const SettingsView    = named(() => import('./views/SettingsView'), 'SettingsView');
+const SupportView     = named(() => import('./views/SupportView'), 'SupportView');
+const AuditCenterView = named(() => import('./views/AuditCenterView'), 'AuditCenterView');
+const ClinicPortalPage = lazy(() => import('./views/ClinicPortalPage'));
 
 import LoginPage from "./components/login/LoginPage";
 
@@ -894,6 +897,15 @@ const Topbar = ({
   );
 };
 
+// Indicador mientras se descarga el código de una vista (carga diferida).
+function ViewFallback() {
+  return (
+    <div className="flex items-center justify-center min-h-[40vh]" role="status" aria-live="polite">
+      <div className="w-8 h-8 rounded-full border-2 border-wellq-cyan/30 border-t-wellq-cyan animate-spin" />
+    </div>
+  );
+}
+
 // ── App ──────────────────────────────────────────────────────────────────────
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(
@@ -925,6 +937,7 @@ export default function App() {
   const [view,         setView]        = useState('overview');
   const [open,         setOpen]        = useState(true);
   const [loading,      setLoading]     = useState(true);
+  const [secondaryLoading, setSecondaryLoading] = useState(true); // datos que no usa el Overview
   const [refreshing,   setRefreshing]  = useState(false);
   const [dateRange,    setDateRange]   = useState('30D');
   const [bellOpen,     setBellOpen]    = useState(false);
@@ -984,74 +997,56 @@ export default function App() {
     const withDates = (url) => `${url}?start_date=${start_date}&end_date=${end_date}`;
     const safe = (p) => p.catch(() => null);
 
-    const results = await Promise.allSettled([
-      safe(apiFetch(withDates('/api/dashboard/arr'))),
-      safe(apiFetch(withDates('/api/dashboard/clinics/active'))),
-      safe(apiFetch(withDates('/api/dashboard/patients/total'))),
-      safe(apiFetch(withDates('/api/dashboard/nrr'))),
-      safe(apiFetch(withDates('/api/financials/mrr/breakdown'))),
-      safe(apiFetch(withDates('/api/financials/churn-risk/by-region'))),
-      safe(apiFetch('/api/alerts')),
-      safe(apiFetch('/api/clinics')),
-      safe(apiFetch('/api/platform/servers')),
-      safe(apiFetch('/api/platform/background-processes')),
-      safe(apiFetch(withDates('/api/platform/ai/costs'))),
-      safe(apiFetch(withDates('/api/platform/ai/latency'))),
-      safe(apiFetch(withDates('/api/platform/ai/pose-analysis/success-rate'))),
-      safe(apiFetch(withDates('/api/analytics/apps/patients'))),
-      safe(apiFetch(withDates('/api/analytics/apps/tablet'))),
-      safe(apiFetch(withDates('/api/analytics/apps/web'))),
-      safe(apiFetch(withDates('/api/analytics/features/adoption'))),
-      safe(apiFetch(withDates('/api/analytics/adherence/global'))),
-      safe(apiFetch(withDates('/api/analytics/retention/cohorts'))),
-      safe(apiFetch(withDates('/api/analytics/ai/soap-quality'))),
-      safe(apiFetch('/api/settings')),
-      safe(apiFetch('/api/settings/azure')),
-      safe(apiFetch('/api/settings/database')),
-      safe(apiFetch('/api/users')),
-      safe(apiFetch(withDates('/api/dashboard/system-health'))),
-      safe(apiFetch(withDates('/api/dashboard/users/active-now'))),
-      safe(apiFetch(withDates('/api/dashboard/downloads/total'))),
-      safe(apiFetch(withDates('/api/dashboard/users/dormant'))),
-    ]);
+    // Carga progresiva: cada respuesta se aplica apenas llega, en vez de
+    // esperar a que terminen las 28 peticiones. El resumen (Overview) se
+    // muestra cuando llegan sus propios datos (critical: true); los datos de
+    // Analítica, Configuración y Plataforma siguen llegando en segundo plano.
+    const tasks = [
+      [withDates('/api/dashboard/arr'),                          (d) => setKpiArr(d),                 true],
+      [withDates('/api/dashboard/clinics/active'),               (d) => setKpiClinics(d),             true],
+      [withDates('/api/dashboard/patients/total'),               (d) => setKpiPatients(d),            true],
+      [withDates('/api/dashboard/nrr'),                          (d) => setKpiNrr(d),                 true],
+      [withDates('/api/financials/mrr/breakdown'),               (d) => d.data && setMrrData(d.data), true],
+      [withDates('/api/financials/churn-risk/by-region'),        (d) => d.data && setChurnRegions(d.data), true],
+      ['/api/alerts', (d) => {
+        if (!d.data) return;
+        setApiAlerts(d.data);
+        setUnreadAlerts(d.unread_count ?? d.data.length);
+      }, true],
+      ['/api/clinics',                                           (d) => d.data && setApiClinics(d.data)],
+      ['/api/platform/servers',                                  (d) => d.data && setApiServers(d.data), true],
+      ['/api/platform/background-processes',                     (d) => d.data && setApiProcesses(d.data), true],
+      [withDates('/api/platform/ai/costs'),                      (d) => setApiCosts(d)],
+      [withDates('/api/platform/ai/latency'),                    (d) => setApiLatency(d)],
+      [withDates('/api/platform/ai/pose-analysis/success-rate'), (d) => setApiPose(d)],
+      [withDates('/api/analytics/apps/patients'),                (d) => setAppStats((prev) => ({ ...prev, patients: d })), true],
+      [withDates('/api/analytics/apps/tablet'),                  (d) => setAppStats((prev) => ({ ...prev, tablet: d })),   true],
+      [withDates('/api/analytics/apps/web'),                     (d) => setAppStats((prev) => ({ ...prev, web: d })),      true],
+      [withDates('/api/analytics/features/adoption'),            (d) => setFeatureAdoption(d)],
+      [withDates('/api/analytics/adherence/global'),             (d) => setAdherence(d)],
+      [withDates('/api/analytics/retention/cohorts'),            (d) => setCohorts(d)],
+      [withDates('/api/analytics/ai/soap-quality'),              (d) => setSoapQuality(d)],
+      ['/api/settings',                                          (d) => setGlobalSettings(d)],
+      ['/api/settings/azure',                                    (d) => setAzureStatus(d)],
+      ['/api/settings/database',                                 (d) => setDbStatus(d)],
+      ['/api/users',                                             (d) => d.data && setSystemUsers(d.data)],
+      [withDates('/api/dashboard/system-health'),                (d) => setKpiSystemHealth(d),        true],
+      [withDates('/api/dashboard/users/active-now'),             (d) => setKpiActiveNow(d),           true],
+      [withDates('/api/dashboard/downloads/total'),              (d) => setKpiDownloads(d),           true],
+      [withDates('/api/dashboard/users/dormant'),                (d) => setKpiDormant(d),             true],
+    ];
 
-    const v = (i) => results[i].value;
+    setSecondaryLoading(true);
+    const running = tasks.map(([url, apply, critical]) => ({
+      critical,
+      promise: safe(apiFetch(url)).then((data) => { if (data) apply(data); }),
+    }));
 
-    if (v(0))        setKpiArr(v(0));
-    if (v(1))        setKpiClinics(v(1));
-    if (v(2))        setKpiPatients(v(2));
-    if (v(3))        setKpiNrr(v(3));
-    if (v(4)?.data)  setMrrData(v(4).data);
-    if (v(5)?.data)  setChurnRegions(v(5).data);
-    if (v(6)?.data) {
-      setApiAlerts(v(6).data);
-      setUnreadAlerts(v(6).unread_count ?? v(6).data.length);
-    }
-    if (v(7)?.data)  setApiClinics(v(7).data);
-    if (v(8)?.data)  setApiServers(v(8).data);
-    if (v(9)?.data)  setApiProcesses(v(9).data);
-    if (v(10))       setApiCosts(v(10));
-    if (v(11))       setApiLatency(v(11));
-    if (v(12))       setApiPose(v(12));
-    const stats = {};
-    if (v(13)) stats.patients = v(13);
-    if (v(14)) stats.tablet   = v(14);
-    if (v(15)) stats.web      = v(15);
-    setAppStats(stats);
-    if (v(16))       setFeatureAdoption(v(16));
-    if (v(17))       setAdherence(v(17));
-    if (v(18))       setCohorts(v(18));
-    if (v(19))       setSoapQuality(v(19));
-    if (v(20))       setGlobalSettings(v(20));
-    if (v(21))       setAzureStatus(v(21));
-    if (v(22))       setDbStatus(v(22));
-    if (v(23)?.data) setSystemUsers(v(23).data);
-    if (v(24))       setKpiSystemHealth(v(24));
-    if (v(25))       setKpiActiveNow(v(25));
-    if (v(26))       setKpiDownloads(v(26));
-    if (v(27))       setKpiDormant(v(27));
-
+    await Promise.allSettled(running.filter((r) => r.critical).map((r) => r.promise));
     setLoading(false);
+
+    await Promise.allSettled(running.map((r) => r.promise));
+    setSecondaryLoading(false);
     setRefreshing(false);
   }, [dateRange]);
 
@@ -1119,7 +1114,11 @@ export default function App() {
   const visibleW = open ? SIDEBAR_W : SIDEBAR_COL;
 
   if (window.location.pathname === '/clinic-portal') {
-    return <ClinicPortalPage />;
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <ClinicPortalPage />
+      </Suspense>
+    );
   }
 
   if (!isAuthenticated) {
@@ -1231,7 +1230,7 @@ export default function App() {
             adherence={adherence}
             cohorts={cohorts}
             soapQuality={soapQuality}
-            loading={loading}
+            loading={loading || secondaryLoading}
             searchQuery={searchQuery}
           />
         );
@@ -1252,7 +1251,7 @@ export default function App() {
             azureStatus={azureStatus}
             dbStatus={dbStatus}
             users={systemUsers}
-            loading={loading}
+            loading={loading || secondaryLoading}
             searchQuery={searchQuery}
             onSaveSettings={handleSaveSettings}
             onRefreshUsers={handleRefreshUsers}
@@ -1354,7 +1353,7 @@ export default function App() {
         />
         <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto overflow-x-hidden relative main-scroll focus:outline-none">
           <div key={view} className="p-8 anim-view">
-            {renderView()}
+            <Suspense fallback={<ViewFallback />}>{renderView()}</Suspense>
           </div>
         </main>
       </div>

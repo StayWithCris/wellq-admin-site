@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import ExcelJS from 'exceljs';
 import {
   X, Mail, Settings as SettingsIcon, Receipt, Download,
   Loader2, CheckCircle, User, Phone, CreditCard,
@@ -739,6 +738,8 @@ export const ClinicDrawer = ({
     };
 
     // ── Crea el workbook ──────────────────────────────────────────────────────
+    // exceljs (~1 MB) se descarga solo al exportar, no al abrir la vista.
+    const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
     wb.creator  = 'WellQ Admin';
     wb.created  = new Date();
