@@ -45,8 +45,3 @@ apscheduler==3.10.4
 # Email transaccional
 resend==2.13.0
 
-# Informes programados en Excel y PDF — Recomendación #11
-openpyxl==3.1.5
-reportlab==4.2.5
-# Zonas horarias (America/Santiago) en Windows y en imágenes sin tzdata
-tzdata==2024.2

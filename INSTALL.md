@@ -157,7 +157,6 @@ función muestra "no configurado" en el panel en vez de fallar.
 | `GCP_PROJECT_ID`, `CLOUD_RUN_SERVICE`, `CLOUD_RUN_REGION` | CPU, memoria, instancias y latencia de Cloud Run en Operaciones de plataforma (#5). La cuenta de servicio de Cloud Run necesita el rol **Monitoring Viewer**. |
 | `NEON_API_KEY`, `NEON_PROJECT_ID` | Estado del cómputo y almacenamiento de Neon (#5). |
 | `SCHEDULER_TOKEN` | Activa `POST /api/v1/scheduler/tick` para Cloud Scheduler (ver abajo). |
-| `REPORTS_TIMEZONE` | Zona horaria de los informes programados. Por defecto `America/Santiago`. |
 
 ### Tareas programadas con Cloud Run en escala a cero
 

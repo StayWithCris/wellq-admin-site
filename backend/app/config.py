@@ -55,9 +55,8 @@ class Settings(BaseSettings):
     neon_api_key: str = ""
     neon_project_id: str = ""
 
-    # Recomendación #11 y #7 — disparo externo del programador (Cloud Scheduler)
+    # Recomendación #7 — disparo externo del programador (Cloud Scheduler)
     scheduler_token: str = ""
-    reports_timezone: str = "America/Santiago"
 
     # Mejora #19 — Notificaciones de incidentes por Email y Slack.
     # Si SLACK_WEBHOOK_URL está vacía, el canal Slack queda desactivado.
@@ -73,6 +72,12 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     assistant_rate_limit_per_minute: int = 20
+
+    # Recomendación #11 — Reportes programados.
+    # REPORTS_CRON_SECRET permite que Cloud Scheduler dispare los reportes
+    # vencidos (POST /api/v1/reports/dispatch-due) cuando Cloud Run escala a cero.
+    reports_scheduler_enabled: bool = True
+    reports_cron_secret: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

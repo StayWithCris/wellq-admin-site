@@ -11,7 +11,6 @@ import { ChurnRegionModal } from '../components/charts/ChurnRegionModal';
 import { Skeleton } from '../components/ui';
 import RevenueSimulator from '../components/financials/RevenueSimulator';
 import MrrMonthClose from '../components/financials/MrrMonthClose';
-import ScheduledReports from '../components/financials/ScheduledReports'; // Recomendación #11
 import { useLanguage } from '../contexts/LanguageContext';
 import { filterAndSortBySearch, hasSearchQuery, matchesSearch } from '../utils/search';
 
@@ -269,12 +268,6 @@ export const FinancialsView = ({ mrrData, churnRegions, loading = false, searchQ
         </motion.div>
       )}
 
-      {/* Recomendación #11 — Informes y exportaciones programadas */}
-      {!searchActive && (
-        <motion.div variants={itemVariants}>
-          <ScheduledReports />
-        </motion.div>
-      )}
     </motion.div>
   );
 };

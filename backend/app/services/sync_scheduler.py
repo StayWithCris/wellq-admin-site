@@ -40,7 +40,7 @@ async def _check_and_run() -> None:
     try:
         async with get_session_factory()() as session:
             result = await run_scheduled_tick(session)
-            if result["clinic_runs"] or result["report_runs"]:
+            if result["clinic_runs"]:
                 logger.info("Vuelta del scheduler", **result)
     except Exception as exc:  # pragma: no cover - depende de la BD real
         logger.warning("Falló la sincronización programada", error=str(exc))
@@ -75,16 +75,14 @@ async def _run_global_if_due(session) -> None:
 
 async def run_scheduled_tick(session) -> dict:
     """Una vuelta completa del scheduler: sincronización global, por clínica
-    (Recomendación #7) e informes programados (Recomendación #11).
+    (Recomendación #7).
 
     La usan el job interno cada 5 minutos y POST /api/v1/scheduler/tick: en
     Cloud Run con escala a cero el proceso puede estar dormido a la hora
     programada, y Cloud Scheduler lo despierta llamando a ese endpoint.
     Cada parte captura sus errores para no frenar a las demás.
     """
-    from app.services import reports
-
-    result: dict = {"clinic_runs": [], "report_runs": [], "errors": []}
+    result: dict = {"clinic_runs": [], "errors": []}
     try:
         await _run_global_if_due(session)
     except Exception as exc:  # noqa: BLE001
@@ -93,10 +91,6 @@ async def run_scheduled_tick(session) -> dict:
         result["clinic_runs"] = [r.run_id for r in await svc.run_due_clinics(session)]
     except Exception as exc:  # noqa: BLE001
         result["errors"].append(f"sync por clínica: {exc}")
-    try:
-        result["report_runs"] = [r.run_id for r in await reports.run_due_schedules(session)]
-    except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"informes: {exc}")
     return result
 
 

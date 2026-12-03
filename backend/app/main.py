@@ -26,8 +26,8 @@ from app.routers import incident_notifications
 from app.routers import assistant
 from app.routers import telemetry            # Recomendación #5 — Telemetría y registros reales
 from app.routers import clinic_communications  # Mejora #19 — comunicados a clínicas
-from app.routers import reports as reports_router  # Recomendación #11 — informes programados
-from app.routers import scheduler as scheduler_router  # #7 y #11 — disparo externo del programador
+from app.routers import scheduler as scheduler_router  # #7 — disparo externo del programador (Cloud Scheduler)
+from app.routers import scheduled_reports    # Recomendación #11 — Reportes programados
 import structlog
 import logging
 import asyncio
@@ -40,6 +40,7 @@ from app.db.mongodb import init_mongodb, close_mongodb, ensure_mongodb_indexes
 from app.services.sync_scheduler import start_scheduler, shutdown_scheduler
 from app.services import telemetry_service as telemetry_service  # Recomendación #5
 from app.middleware.telemetry import telemetry_middleware       # Recomendación #5
+from app.middleware.compression import SelectiveGZipMiddleware    # Optimización de carga
 
 # Imports de todos los routers desde app.routers
 from app.routers import (
@@ -97,6 +98,9 @@ async def lifespan(app: FastAPI):
         logger.info("Neon (PostgreSQL) conectado y tablas verificadas.")
         # Recomendación #7 — APScheduler con cron en vez de asyncio loop
         start_scheduler()
+        # Recomendación #11 — job de reportes programados (cada 15 min)
+        from app.services.report_scheduler import register_reports_job
+        register_reports_job()
     else:
         logger.warning("DATABASE_URL no configurada — Neon desactivado.")
 
@@ -198,6 +202,10 @@ app.add_middleware(
 # inflar el RPM con handshakes que no son tráfico real.
 app.middleware("http")(telemetry_middleware)
 
+# Optimización de carga — comprime con gzip las respuestas JSON de más de 1 KB.
+# Excluye las conexiones SSE (Accept: text/event-stream). Ver app/middleware/compression.py
+app.add_middleware(SelectiveGZipMiddleware)
+
 # Registro de routers existentes
 app.include_router(auth.router)
 app.include_router(password_reset.router)
@@ -234,10 +242,10 @@ app.include_router(impersonation_console.router)  # Mejora #14 — /api/imperson
 app.include_router(two_factor.router)  # Mejora #18 — /api/auth/2fa/*, /api/auth/sessions
 app.include_router(incident_notifications.router)  # Mejora #19 — /api/v1/incident-notifications/*
 app.include_router(assistant.router)  # Mejora #20 — /api/v1/assistant/*
+app.include_router(scheduled_reports.router)  # Recomendación #11 — /api/v1/reports/*
 app.include_router(telemetry.router)  # Recomendación #5 — /api/platform/telemetry/*
 app.include_router(clinic_communications.router)  # Mejora #19 — /api/v1/communications/*
-app.include_router(reports_router.router)  # Recomendación #11 — /api/v1/reports/*
-app.include_router(scheduler_router.router)  # #7 y #11 — /api/v1/scheduler/tick
+app.include_router(scheduler_router.router)  # #7 — /api/v1/scheduler/tick
 
 
 # Registro de los nuevos componentes adaptados
