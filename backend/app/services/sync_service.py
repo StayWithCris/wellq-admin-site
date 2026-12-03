@@ -23,8 +23,17 @@ clave ``sync_config``. Actualmente soporta:
 - ``frequency_hours``: frecuencia global (6, 12 o 24h).
 - ``per_source``: dict opcional con overrides por fuente (ver abajo).
 
+**Programación por clínica** (tabla ``clinic_sync_schedules``): además de la
+frecuencia global, cada clínica puede tener su propia frecuencia (6, 12 o
+24 h) y, si es diaria, una hora fija en UTC para sincronizarla de noche. El
+scheduler revisa ambas cosas en cada vuelta. Una ejecución por clínica queda
+en ``sync_runs`` con su ``clinic_id`` y solo toca las filas de esa clínica.
+
+**Avance en pantalla**: cada ejecución guarda la fuente en curso y cuántas
+lleva (``current_step``, ``progress_done`` / ``progress_total``); el panel lo
+consulta en ``GET /api/v1/sync/runs/active`` mientras corre.
+
 **Lo que NO soporta todavía:**
-- Frecuencias distintas por clínica (requeriría un modelo relacional).
 - Configuración de timeouts desde la UI (hoy se gestiona via
   ``SOURCE_TIMEOUTS`` en ``sync_sources.py``).
 
@@ -49,8 +58,8 @@ import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models_db import ActionLog, Alert, PlatformSetting, SyncRun
-from app.services.sync_sources import SOURCE_SPECS, SOURCE_TIMEOUTS, run_sources
+from app.models_db import ActionLog, Alert, Clinic, ClinicSyncSchedule, PlatformSetting, SyncRun
+from app.services.sync_sources import SOURCE_SPECS, SOURCE_TIMEOUTS, TOTAL_STEPS, run_sources
 
 logger = structlog.get_logger(__name__)
 
@@ -64,6 +73,11 @@ STALE_RUN_MINUTES = 5
 
 # Umbral de fallos consecutivos para disparar alerta proactiva.
 CONSECUTIVE_FAILURE_THRESHOLD = 3
+
+# Máximo de clínicas con programación propia que el scheduler sincroniza en
+# una misma vuelta (las demás quedan para la siguiente, 5 minutos después).
+MAX_CLINIC_RUNS_PER_TICK = 3
+
 
 class SyncConflictError(Exception):
     """Lanzada cuando ya hay una sincronización activa o el lock transaccional no pudo adquirirse."""
@@ -272,6 +286,7 @@ async def collect_sources(db: AsyncSession, frequency_hours: int) -> list[dict]:
     last_run_result = await db.execute(
         select(SyncRun)
         .where(SyncRun.status.in_(["completed", "partial"]))
+        .where(SyncRun.clinic_id.is_(None))   # solo ejecuciones de todas las clínicas
         .order_by(SyncRun.completed_at.desc())
         .limit(1)
     )
@@ -317,6 +332,10 @@ def serialize_run(run: SyncRun) -> dict:
         "started_at": to_iso(run.started_at),
         "completed_at": to_iso(run.completed_at),
         "duration_ms": duration_ms,
+        "clinic_id": getattr(run, "clinic_id", None),
+        "current_step": getattr(run, "current_step", None),
+        "progress_done": getattr(run, "progress_done", 0) or 0,
+        "progress_total": getattr(run, "progress_total", 0) or 0,
     }
 
 
@@ -364,12 +383,19 @@ async def find_active_run(
     return active
 
 
+async def get_active_run(db: AsyncSession) -> Optional[dict]:
+    """Ejecución en curso (con su avance) o `None`. La consulta el panel."""
+    run = await find_active_run(db)
+    return serialize_run(run) if run is not None else None
+
+
 async def perform_sync(
     db: AsyncSession,
     trigger: str = "manual",
     created_by: Optional[str] = None,
     frequency_hours: Optional[int] = None,
     with_lock: bool = True,
+    clinic_id: Optional[str] = None,
 ) -> SyncRun:
     """Ejecuta una sincronización y registra el resultado en `sync_runs`.
 
@@ -386,6 +412,9 @@ async def perform_sync(
     Transacción final:
     5. Actualiza SyncRun con los resultados, actualiza platform_settings y hace commit().
     6. Verifica si se superó el umbral de fallos consecutivos y alerta si corresponde.
+
+    Con `clinic_id` la ejecución se limita a esa clínica y su resultado se
+    guarda en `clinic_sync_schedules` en vez de en la configuración global.
     """
     config = await load_config(db)
     frequency = _normalize_frequency(frequency_hours or config["frequency_hours"])
@@ -414,14 +443,29 @@ async def perform_sync(
         entities="{}",
         created_by=created_by,
         started_at=started_at,
+        clinic_id=clinic_id,
+        current_step=None,
+        progress_done=0,
+        progress_total=TOTAL_STEPS,
     )
     db.add(run)
     await db.commit()
     # ¡La transacción inicial y el pg_try_advisory_xact_lock terminaron y se liberaron aquí!
 
+    async def _on_progress(step: str, done: int, total: int) -> None:
+        run.current_step = step
+        run.progress_done = done
+        run.progress_total = total
+        await db.commit()
+
     # ── 2. Ejecución de fuentes fuera del advisory lock ───────────────────────
     try:
-        outcome = await run_sources(db, now=started_at)
+        outcome = await run_sources(
+            db,
+            now=started_at,
+            clinic_ids=[clinic_id] if clinic_id else None,
+            on_progress=_on_progress,
+        )
         counts = dict(outcome.counts)
         skipped = list(outcome.skipped)
         errors = list(outcome.errors)
@@ -440,21 +484,39 @@ async def perform_sync(
             run.status = "partial"
         else:
             run.status = "completed"
+        run.current_step = None
 
-        setting = await _ensure_setting(db)
-        data = _load_setting(setting)
-        data.update(
-            {
-                "frequency_hours": frequency,
-                "last_run_at": completed_at.isoformat() + "Z",
-                "last_run_id": run.run_id,
-                "last_run_status": run.status,
-            }
-        )
-        setting.setting_value = json.dumps(data, ensure_ascii=False)
-        setting.updated_at = completed_at
-        setting.updated_by = created_by or "system"
-        await db.commit()
+        if clinic_id:
+            # Ejecución de una sola clínica: su resultado no mueve la
+            # programación global, solo la de esa clínica.
+            schedule = await _get_clinic_schedule(db, clinic_id)
+            if schedule is None:
+                schedule = ClinicSyncSchedule(
+                    clinic_id=clinic_id,
+                    enabled=False,
+                    frequency_hours=frequency,
+                    updated_by=created_by or "system",
+                )
+                db.add(schedule)
+            schedule.last_run_at = completed_at
+            schedule.last_run_id = run.run_id
+            schedule.last_status = run.status
+            await db.commit()
+        else:
+            setting = await _ensure_setting(db)
+            data = _load_setting(setting)
+            data.update(
+                {
+                    "frequency_hours": frequency,
+                    "last_run_at": completed_at.isoformat() + "Z",
+                    "last_run_id": run.run_id,
+                    "last_run_status": run.status,
+                }
+            )
+            setting.setting_value = json.dumps(data, ensure_ascii=False)
+            setting.updated_at = completed_at
+            setting.updated_by = created_by or "system"
+            await db.commit()
 
         # Punto 4: verificar fallos consecutivos y alertar si corresponde
         await maybe_raise_failure_alert(db, run)
@@ -465,9 +527,172 @@ async def perform_sync(
         run.status = "failed"
         run.error = str(exc)[:2000]
         run.completed_at = datetime.utcnow()
+        run.current_step = None
         db.add(run)
         await db.commit()
         raise
+
+
+# ── Programación por clínica ────────────────────────────────────────────────
+
+class ScheduleValidationError(ValueError):
+    """Datos de programación inválidos (frecuencia u hora)."""
+
+
+def normalize_run_hour(frequency_hours: int, run_hour_utc: Any) -> Optional[int]:
+    """La hora fija solo aplica a la frecuencia diaria; debe estar entre 0 y 23."""
+    if run_hour_utc is None or run_hour_utc == "":
+        return None
+    try:
+        hour = int(run_hour_utc)
+    except (TypeError, ValueError):
+        raise ScheduleValidationError("La hora debe ser un número entre 0 y 23.")
+    if not 0 <= hour <= 23:
+        raise ScheduleValidationError("La hora debe estar entre 0 y 23.")
+    if frequency_hours != 24:
+        raise ScheduleValidationError("La hora fija solo se usa con frecuencia diaria (24 h).")
+    return hour
+
+
+def next_clinic_run(schedule: Any, now: Optional[datetime] = None) -> Optional[datetime]:
+    """Próxima ejecución programada de una clínica, o `None` si está apagada."""
+    if not getattr(schedule, "enabled", False):
+        return None
+    now = now or datetime.utcnow()
+    frequency = _normalize_frequency(getattr(schedule, "frequency_hours", None))
+    last = getattr(schedule, "last_run_at", None)
+    hour = getattr(schedule, "run_hour_utc", None)
+
+    if frequency == 24 and hour is not None:
+        today_slot = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if last is None or last < today_slot:
+            # Si el turno de hoy ya pasó y no se ejecutó, corresponde ahora.
+            return today_slot if today_slot > now else now
+        return today_slot + timedelta(days=1)
+
+    if last is None:
+        return now
+    return last + timedelta(hours=frequency)
+
+
+def is_clinic_due(schedule: Any, now: Optional[datetime] = None) -> bool:
+    """Indica si a la clínica le corresponde una sincronización programada."""
+    now = now or datetime.utcnow()
+    nxt = next_clinic_run(schedule, now)
+    return nxt is not None and nxt <= now
+
+
+async def _get_clinic_schedule(db: AsyncSession, clinic_id: str) -> Optional[ClinicSyncSchedule]:
+    result = await db.execute(
+        select(ClinicSyncSchedule).where(ClinicSyncSchedule.clinic_id == clinic_id)
+    )
+    for row in result.scalars().all():
+        # Filtro en Python además del WHERE (la sesión falsa de pruebas lo ignora).
+        if getattr(row, "clinic_id", None) == clinic_id:
+            return row
+    return None
+
+
+async def _get_clinic(db: AsyncSession, clinic_id: str) -> Optional[Clinic]:
+    result = await db.execute(select(Clinic).where(Clinic.clinic_id == clinic_id))
+    for row in result.scalars().all():
+        if getattr(row, "clinic_id", None) == clinic_id and not getattr(row, "is_deleted", False):
+            return row
+    return None
+
+
+def serialize_schedule(clinic: Any, schedule: Optional[Any], now: Optional[datetime] = None) -> dict:
+    nxt = next_clinic_run(schedule, now) if schedule is not None else None
+    return {
+        "clinic_id": clinic.clinic_id,
+        "clinic_name": getattr(clinic, "name", None) or clinic.clinic_id,
+        "enabled": bool(getattr(schedule, "enabled", False)) if schedule else False,
+        "frequency_hours": _normalize_frequency(getattr(schedule, "frequency_hours", None)) if schedule else DEFAULT_FREQUENCY_HOURS,
+        "run_hour_utc": getattr(schedule, "run_hour_utc", None) if schedule else None,
+        "last_run_at": to_iso(getattr(schedule, "last_run_at", None)) if schedule else None,
+        "last_run_id": getattr(schedule, "last_run_id", None) if schedule else None,
+        "last_status": getattr(schedule, "last_status", None) if schedule else None,
+        "next_run_at": to_iso(nxt),
+    }
+
+
+async def list_clinic_schedules(db: AsyncSession) -> list[dict]:
+    """Todas las clínicas vigentes con su programación propia (si la tienen)."""
+    clinics_result = await db.execute(select(Clinic).where(Clinic.is_deleted.is_(False)))
+    clinics = [c for c in clinics_result.scalars().all() if not getattr(c, "is_deleted", False)]
+    schedules_result = await db.execute(select(ClinicSyncSchedule))
+    by_clinic = {s.clinic_id: s for s in schedules_result.scalars().all()}
+    now = datetime.utcnow()
+    rows = [serialize_schedule(c, by_clinic.get(c.clinic_id), now) for c in clinics]
+    rows.sort(key=lambda r: (not r["enabled"], (r["clinic_name"] or "").lower()))
+    return rows
+
+
+async def save_clinic_schedule(
+    db: AsyncSession,
+    clinic_id: str,
+    *,
+    enabled: bool,
+    frequency_hours: int,
+    run_hour_utc: Any = None,
+    updated_by: Optional[str] = None,
+) -> tuple[dict, Optional[dict]]:
+    """Crea o actualiza la programación de una clínica.
+
+    Devuelve (después, antes) para la auditoría. `LookupError` si la clínica
+    no existe; `ScheduleValidationError` si los datos no son válidos.
+    """
+    clinic = await _get_clinic(db, clinic_id)
+    if clinic is None:
+        raise LookupError("Clínica no encontrada")
+    if frequency_hours not in ALLOWED_FREQUENCY_HOURS:
+        raise ScheduleValidationError("La frecuencia debe ser 6, 12 o 24 horas.")
+    hour = normalize_run_hour(frequency_hours, run_hour_utc)
+
+    schedule = await _get_clinic_schedule(db, clinic_id)
+    before = serialize_schedule(clinic, schedule) if schedule is not None else None
+    if schedule is None:
+        schedule = ClinicSyncSchedule(clinic_id=clinic_id)
+        db.add(schedule)
+    schedule.enabled = bool(enabled)
+    schedule.frequency_hours = frequency_hours
+    schedule.run_hour_utc = hour
+    schedule.updated_at = datetime.utcnow()
+    schedule.updated_by = updated_by or "system"
+    await db.commit()
+    return serialize_schedule(clinic, schedule), before
+
+
+async def due_clinic_schedules(db: AsyncSession, now: Optional[datetime] = None) -> list[ClinicSyncSchedule]:
+    """Programaciones activas a las que les toca ejecutar, la más atrasada primero."""
+    now = now or datetime.utcnow()
+    result = await db.execute(select(ClinicSyncSchedule).where(ClinicSyncSchedule.enabled.is_(True)))
+    due = [s for s in result.scalars().all() if is_clinic_due(s, now)]
+    due.sort(key=lambda s: s.last_run_at or datetime.min)
+    return due
+
+
+async def run_due_clinics(db: AsyncSession, now: Optional[datetime] = None) -> list[SyncRun]:
+    """Ejecuta las sincronizaciones por clínica pendientes (las llama el scheduler).
+
+    Corre como máximo `MAX_CLINIC_RUNS_PER_TICK` por vuelta y se detiene si
+    otra ejecución está en curso (no se lanzan dos a la vez).
+    """
+    runs: list[SyncRun] = []
+    for schedule in (await due_clinic_schedules(db, now))[:MAX_CLINIC_RUNS_PER_TICK]:
+        try:
+            run = await perform_sync(
+                db,
+                trigger="scheduled",
+                created_by="scheduler",
+                frequency_hours=schedule.frequency_hours,
+                with_lock=True,
+                clinic_id=schedule.clinic_id,
+            )
+        except SyncConflictError:
+            break
+        runs.append(run)
+    return runs
 
 
 # ── Detección de fallos consecutivos y alertas ──────────────────────────────
@@ -597,3 +822,7 @@ async def record_audit(
     db.add(log)
     await db.commit()
     return log
+
+
+# Alias público para los routers.
+get_clinic = _get_clinic

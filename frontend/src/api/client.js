@@ -210,6 +210,22 @@ export const fetchSyncHistory = (params = {}) => {
   return apiFetch(`/api/v1/sync/history${qs ? `?${qs}` : ''}`);
 };
 
+// Recomendación #7 (completada) — avance y programación por clínica
+export const fetchActiveSyncRun = () =>
+  apiFetch('/api/v1/sync/runs/active');
+
+export const fetchClinicSyncSchedules = () =>
+  apiFetch('/api/v1/sync/clinics');
+
+export const saveClinicSyncSchedule = (clinicId, body) =>
+  apiFetch(`/api/v1/sync/clinics/${encodeURIComponent(clinicId)}/schedule`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+
+export const runClinicSync = (clinicId) =>
+  apiFetch(`/api/v1/sync/clinics/${encodeURIComponent(clinicId)}/run`, { method: 'POST' });
+
 // ─── Clínicas ─────────────────────────────────────────────────────────────────
 
 export const fetchClinics = (params = {}) => {

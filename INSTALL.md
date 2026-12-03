@@ -143,3 +143,37 @@ La instalacion esta correcta si:
 - No subir `frontend/.env`.
 - No pegar claves reales en `README.md`, `INSTALL.md` ni capturas.
 - Entregar credenciales solo por canal privado autorizado.
+
+## 10. Variables opcionales y tareas programadas
+
+Estas variables no son necesarias para levantar el proyecto. Sin ellas, cada
+función muestra "no configurado" en el panel en vez de fallar.
+
+| Variable | Para qué sirve |
+| --- | --- |
+| `SMTP_USER`, `SMTP_APP_PASSWORD` | Correos de incidentes, comunicados a clínicas (#19) e informes programados (#11). |
+| `SLACK_WEBHOOK_URL` | Avisos de incidentes y resumen de comunicados en Slack (#19). |
+| `GEMINI_API_KEY` | Asistente conversacional (#20). |
+| `GCP_PROJECT_ID`, `CLOUD_RUN_SERVICE`, `CLOUD_RUN_REGION` | CPU, memoria, instancias y latencia de Cloud Run en Operaciones de plataforma (#5). La cuenta de servicio de Cloud Run necesita el rol **Monitoring Viewer**. |
+| `NEON_API_KEY`, `NEON_PROJECT_ID` | Estado del cómputo y almacenamiento de Neon (#5). |
+| `SCHEDULER_TOKEN` | Activa `POST /api/v1/scheduler/tick` para Cloud Scheduler (ver abajo). |
+| `REPORTS_TIMEZONE` | Zona horaria de los informes programados. Por defecto `America/Santiago`. |
+
+### Tareas programadas con Cloud Run en escala a cero
+
+El backend revisa cada 5 minutos las sincronizaciones por clínica (#7) y los
+informes programados (#11), pero solo mientras el contenedor está encendido.
+Con `min-instances=0`, Cloud Run lo apaga cuando no hay tráfico. Para que los
+envíos salgan a su hora, crea un job de Cloud Scheduler que despierte el servicio:
+
+```bash
+gcloud scheduler jobs create http wellq-admin-tick \
+  --location=southamerica-west1 \
+  --schedule="*/15 * * * *" \
+  --http-method=POST \
+  --uri="https://<URL-DEL-BACKEND>/api/v1/scheduler/tick" \
+  --headers="X-Scheduler-Token=<EL-MISMO-VALOR-DE-SCHEDULER_TOKEN>"
+```
+
+El valor de `SCHEDULER_TOKEN` es una cadena larga y aleatoria que solo conocen
+Cloud Run y el job. Nunca se sube al repositorio.

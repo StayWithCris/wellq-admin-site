@@ -7,6 +7,9 @@ Endpoints bajo /api/platform/telemetry:
     GET  /metrics   Métricas agregadas de la API (P50/P90/P99, errores, RPM)
     GET  /logs      Últimos eventos de análisis de postura
     GET  /stream    Feed en vivo por SSE (tráfico HTTP + eventos de IA)
+    GET  /infrastructure  CPU/RAM del contenedor, pool de conexiones, Neon
+                          (conexiones y consultas en curso), Cloud Run y API
+                          de Neon opcionales, y topología (#5 completada)
 
 AUTENTICACIÓN Y RBAC
 --------------------
@@ -27,7 +30,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import neon as neon_db
 from app.db.mongodb import get_mongo_db
+from app.db.neon import get_db
+from app.services import infra_telemetry
 from app.services import telemetry_service as telemetry
 
 from .auth import decode_token, require_permission
@@ -206,3 +214,14 @@ async def telemetry_stream(
         },
     )
 
+
+
+@router.get(
+    "/infrastructure",
+    summary="Telemetría de infraestructura: contenedor, pool, Neon, Cloud Run y topología",
+    dependencies=[Depends(require_permission("platform.view"))],
+)
+async def get_infrastructure(db: AsyncSession = Depends(get_db)):
+    """Recomendación #5 completada. Las fuentes opcionales sin configurar
+    responden ``configured: false`` con el motivo, nunca un error."""
+    return {"status": "ok", **(await infra_telemetry.snapshot(db, neon_db._engine))}

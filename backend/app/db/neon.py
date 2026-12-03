@@ -81,6 +81,17 @@ async def create_db_tables() -> None:
         await conn.execute(text("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS totp_last_counter integer DEFAULT NULL"))
         await conn.execute(text("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS totp_fail_count integer NOT NULL DEFAULT 0"))
         await conn.execute(text("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS totp_locked_until timestamp DEFAULT NULL"))
+        # Recomendación #7 (completada) — alcance por clínica y avance de cada ejecución
+        await conn.execute(text("ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS clinic_id varchar DEFAULT NULL"))
+        await conn.execute(text("ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS current_step varchar DEFAULT NULL"))
+        await conn.execute(text("ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS progress_done integer NOT NULL DEFAULT 0"))
+        await conn.execute(text("ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS progress_total integer NOT NULL DEFAULT 0"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sync_runs_clinic_id ON sync_runs (clinic_id)"))
+        # Mejora #19 (completada) — seguimiento de comunicados en notifications
+        await conn.execute(text("ALTER TABLE notifications ADD COLUMN IF NOT EXISTS campaign_id varchar DEFAULT NULL"))
+        await conn.execute(text("ALTER TABLE notifications ADD COLUMN IF NOT EXISTS recipient_email varchar DEFAULT NULL"))
+        await conn.execute(text("ALTER TABLE notifications ADD COLUMN IF NOT EXISTS detail text DEFAULT NULL"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_campaign_id ON notifications (campaign_id)"))
         await conn.execute(text("""
             DO $$
             BEGIN

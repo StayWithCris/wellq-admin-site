@@ -7,7 +7,7 @@ import ImpersonationConsole from '../components/audit/ImpersonationConsole';
 // Rec #16 — Centro de auditoría global (lee action_logs desde Neon)
 const PAGE_SIZE = 25;
 const ACTIONS = ['', 'CREATE', 'UPDATE', 'SOFT_DELETE', 'HARD_DELETE'];
-const ENTITIES = ['', 'clinic', 'plan', 'feature', 'discount', 'clinic_discount', 'admin_user', 'impersonation_session'];
+const ENTITIES = ['', 'clinic', 'plan', 'feature', 'discount', 'clinic_discount', 'admin_user', 'impersonation_session', 'clinic_sync_schedule', 'sync_run', 'notification_template', 'notification_campaign', 'report_schedule'];
 
 const fmt = (v) => (v === null || v === undefined || v === '' ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v));
 const when = (iso) => {

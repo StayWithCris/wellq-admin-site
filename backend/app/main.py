@@ -25,6 +25,9 @@ from app.routers import two_factor
 from app.routers import incident_notifications
 from app.routers import assistant
 from app.routers import telemetry            # Recomendación #5 — Telemetría y registros reales
+from app.routers import clinic_communications  # Mejora #19 — comunicados a clínicas
+from app.routers import reports as reports_router  # Recomendación #11 — informes programados
+from app.routers import scheduler as scheduler_router  # #7 y #11 — disparo externo del programador
 import structlog
 import logging
 import asyncio
@@ -232,6 +235,9 @@ app.include_router(two_factor.router)  # Mejora #18 — /api/auth/2fa/*, /api/au
 app.include_router(incident_notifications.router)  # Mejora #19 — /api/v1/incident-notifications/*
 app.include_router(assistant.router)  # Mejora #20 — /api/v1/assistant/*
 app.include_router(telemetry.router)  # Recomendación #5 — /api/platform/telemetry/*
+app.include_router(clinic_communications.router)  # Mejora #19 — /api/v1/communications/*
+app.include_router(reports_router.router)  # Recomendación #11 — /api/v1/reports/*
+app.include_router(scheduler_router.router)  # #7 y #11 — /api/v1/scheduler/tick
 
 
 # Registro de los nuevos componentes adaptados

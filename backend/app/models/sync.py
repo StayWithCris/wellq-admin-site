@@ -90,3 +90,30 @@ class SyncRun(SQLModel, table=True):
     error: Optional[str]         = Field(default=None, sa_column=Column(Text))
     started_at: datetime         = Field(default_factory=datetime.utcnow)
     completed_at: Optional[datetime] = Field(default=None)
+    # Recomendación #7 (completada): alcance y avance de la ejecución.
+    # clinic_id NULL = sincronización de todas las clínicas.
+    clinic_id: Optional[str]     = Field(default=None, index=True)
+    current_step: Optional[str]  = Field(default=None)              # fuente en curso
+    progress_done: int           = Field(default=0)
+    progress_total: int          = Field(default=0)
+
+
+class ClinicSyncSchedule(SQLModel, table=True):
+    """Programación de sincronización de una clínica (Recomendación #7).
+
+    Complementa la frecuencia global: cada clínica puede tener su propia
+    frecuencia (6, 12 o 24 h) y, si es diaria, una hora fija (UTC) para
+    sincronizarla de noche. Una fila deshabilitada conserva la configuración.
+    """
+    __tablename__ = "clinic_sync_schedules"
+
+    id: Optional[int]               = Field(default=None, primary_key=True)
+    clinic_id: str                  = Field(unique=True, index=True)
+    enabled: bool                   = Field(default=True)
+    frequency_hours: int            = Field(default=24)
+    run_hour_utc: Optional[int]     = Field(default=None)   # 0-23, solo para frecuencia diaria
+    last_run_at: Optional[datetime] = Field(default=None)
+    last_run_id: Optional[str]      = Field(default=None)
+    last_status: Optional[str]      = Field(default=None)
+    updated_at: datetime            = Field(default_factory=datetime.utcnow)
+    updated_by: Optional[str]       = Field(default=None)

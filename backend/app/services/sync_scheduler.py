@@ -32,39 +32,72 @@ INITIAL_DELAY_SECONDS = 60
 async def _check_and_run() -> None:
     """Callback del job: evalúa si toca sincronizar y ejecuta si corresponde.
 
-    Usa pg_try_advisory_xact_lock dentro de perform_sync para que con múltiples workers
-    (--workers 4) o réplicas de Cloud Run, solo un worker adquiera el lock en la transacción
-    inicial y ejecute la corrida.
+    Primero la sincronización global y después las clínicas con programación
+    propia (Recomendación #7). Usa pg_try_advisory_xact_lock dentro de
+    perform_sync para que con múltiples workers o réplicas de Cloud Run solo
+    uno ejecute cada corrida.
     """
     try:
         async with get_session_factory()() as session:
-            # 1. Leer la configuración desde PostgreSQL (fuente única de verdad compartida)
-            config = await svc.load_config(session)
-            last_run = svc.parse_iso(config.get("last_run_at"))
-
-            if not svc.is_due(
-                last_run,
-                config["frequency_hours"],
-                has_config=config.get("configured", False),
-            ):
-                logger.debug("Sincronización programada: aún no corresponde")
-                return
-
-            try:
-                run = await svc.perform_sync(
-                    session, trigger="scheduled", created_by="scheduler", with_lock=True
-                )
-                logger.info(
-                    "Sincronización programada terminada",
-                    run_id=run.run_id,
-                    status=run.status,
-                    frequency_hours=run.frequency_hours,
-                )
-            except svc.SyncConflictError as exc:
-                logger.debug("Sincronización programada omitida por conflicto", reason=str(exc))
-                return
+            result = await run_scheduled_tick(session)
+            if result["clinic_runs"] or result["report_runs"]:
+                logger.info("Vuelta del scheduler", **result)
     except Exception as exc:  # pragma: no cover - depende de la BD real
         logger.warning("Falló la sincronización programada", error=str(exc))
+
+
+async def _run_global_if_due(session) -> None:
+    # 1. Leer la configuración desde PostgreSQL (fuente única de verdad compartida)
+    config = await svc.load_config(session)
+    last_run = svc.parse_iso(config.get("last_run_at"))
+
+    if not svc.is_due(
+        last_run,
+        config["frequency_hours"],
+        has_config=config.get("configured", False),
+    ):
+        logger.debug("Sincronización programada: aún no corresponde")
+        return
+
+    try:
+        run = await svc.perform_sync(
+            session, trigger="scheduled", created_by="scheduler", with_lock=True
+        )
+        logger.info(
+            "Sincronización programada terminada",
+            run_id=run.run_id,
+            status=run.status,
+            frequency_hours=run.frequency_hours,
+        )
+    except svc.SyncConflictError as exc:
+        logger.debug("Sincronización programada omitida por conflicto", reason=str(exc))
+
+
+async def run_scheduled_tick(session) -> dict:
+    """Una vuelta completa del scheduler: sincronización global, por clínica
+    (Recomendación #7) e informes programados (Recomendación #11).
+
+    La usan el job interno cada 5 minutos y POST /api/v1/scheduler/tick: en
+    Cloud Run con escala a cero el proceso puede estar dormido a la hora
+    programada, y Cloud Scheduler lo despierta llamando a ese endpoint.
+    Cada parte captura sus errores para no frenar a las demás.
+    """
+    from app.services import reports
+
+    result: dict = {"clinic_runs": [], "report_runs": [], "errors": []}
+    try:
+        await _run_global_if_due(session)
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"sync global: {exc}")
+    try:
+        result["clinic_runs"] = [r.run_id for r in await svc.run_due_clinics(session)]
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"sync por clínica: {exc}")
+    try:
+        result["report_runs"] = [r.run_id for r in await reports.run_due_schedules(session)]
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"informes: {exc}")
+    return result
 
 
 def start_scheduler() -> None:

@@ -5,6 +5,10 @@ GET  /api/v1/sync/config       Frecuencia configurada y próxima ejecución
 PUT  /api/v1/sync/config       Cambiar frecuencia (6, 12 o 24 h)      [platform.manage]
 POST /api/v1/sync/run          Sincronizar ahora y registrar historial [platform.manage]
 GET  /api/v1/sync/history      Últimas ejecuciones registradas
+GET  /api/v1/sync/runs/active  Ejecución en curso con su avance       [sesión iniciada]
+GET  /api/v1/sync/clinics      Programación por clínica               [sesión iniciada]
+PUT  /api/v1/sync/clinics/{id}/schedule  Programar una clínica        [platform.manage]
+POST /api/v1/sync/clinics/{id}/run       Sincronizar una clínica ya    [platform.manage]
 
 NOTA: todos los endpoints mantienen retrocompatibilidad con el prefijo /api/
 original mediante un router legacy incluido en main.py.
@@ -21,7 +25,7 @@ import json
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.neon import get_db
@@ -41,6 +45,12 @@ router = APIRouter()
 
 class SyncFrequencyIn(BaseModel):
     frequency_hours: Literal[6, 12, 24]
+
+
+class ClinicScheduleIn(BaseModel):
+    enabled: bool = True
+    frequency_hours: Literal[6, 12, 24] = 24
+    run_hour_utc: Optional[int] = Field(default=None, ge=0, le=23)
 
 
 def _email(user: Optional[dict]) -> Optional[str]:
@@ -182,6 +192,101 @@ async def get_sync_history_v1(
     db: AsyncSession = Depends(get_db),
 ):
     return await _handle_history(limit, db)
+
+
+# ── Recomendación #7 completada: avance y programación por clínica ──────────
+
+@router_v1.get(
+    "/sync/runs/active",
+    summary="Ejecución en curso y su avance",
+    dependencies=[Depends(get_current_user)],
+)
+async def get_active_sync_run(db: AsyncSession = Depends(get_db)):
+    return {"data": await svc.get_active_run(db)}
+
+
+@router_v1.get(
+    "/sync/clinics",
+    summary="Programación de sincronización por clínica",
+    dependencies=[Depends(get_current_user)],
+)
+async def list_clinic_sync_schedules(db: AsyncSession = Depends(get_db)):
+    return {"data": await svc.list_clinic_schedules(db)}
+
+
+@router_v1.put(
+    "/sync/clinics/{clinic_id}/schedule",
+    summary="Programar la sincronización de una clínica",
+    dependencies=[Depends(require_permission("platform.manage"))],
+)
+async def save_clinic_sync_schedule(
+    clinic_id: str,
+    body: ClinicScheduleIn,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    try:
+        after, before = await svc.save_clinic_schedule(
+            db,
+            clinic_id,
+            enabled=body.enabled,
+            frequency_hours=body.frequency_hours,
+            run_hour_utc=body.run_hour_utc,
+            updated_by=_email(user),
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Clínica no encontrada")
+    except svc.ScheduleValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    keys = ("enabled", "frequency_hours", "run_hour_utc")
+    await svc.record_audit(
+        db,
+        action="UPDATE",
+        entity_type="clinic_sync_schedule",
+        entity_id=clinic_id,
+        entity_name=after["clinic_name"],
+        admin_user_id=_user_id(user),
+        admin_email=_email(user),
+        changes={
+            "before": {k: before[k] for k in keys} if before else None,
+            "after": {k: after[k] for k in keys},
+        },
+    )
+    return {"status": "success", "data": after}
+
+
+@router_v1.post(
+    "/sync/clinics/{clinic_id}/run",
+    summary="Sincronizar una clínica ahora",
+    dependencies=[Depends(require_permission("platform.manage"))],
+)
+async def run_clinic_sync_now(
+    clinic_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    clinic = await svc.get_clinic(db, clinic_id)
+    if clinic is None:
+        raise HTTPException(status_code=404, detail="Clínica no encontrada")
+    try:
+        run = await svc.perform_sync(
+            db, trigger="manual", created_by=_email(user), with_lock=True, clinic_id=clinic_id
+        )
+    except svc.SyncConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+    await svc.record_audit(
+        db,
+        action="CREATE",
+        entity_type="sync_run",
+        entity_id=run.run_id,
+        entity_name=f"Sincronización manual de {getattr(clinic, 'name', clinic_id)}",
+        admin_user_id=_user_id(user),
+        admin_email=_email(user),
+        changes={"clinic_id": clinic_id, "status": run.status, "entities": json.loads(run.entities or "{}")},
+    )
+    return {"status": "success", "data": svc.serialize_run(run)}
 
 
 # ==============================================================================

@@ -49,6 +49,16 @@ class Settings(BaseSettings):
     mongodb_uri: str = ""
     mongodb_db_name: str = ""
 
+    # Recomendación #5 (completada) — telemetría de infraestructura (opcional)
+    cloud_run_service: str = "wellq-admin-backend"
+    cloud_run_region: str = "southamerica-west1"
+    neon_api_key: str = ""
+    neon_project_id: str = ""
+
+    # Recomendación #11 y #7 — disparo externo del programador (Cloud Scheduler)
+    scheduler_token: str = ""
+    reports_timezone: str = "America/Santiago"
+
     # Mejora #19 — Notificaciones de incidentes por Email y Slack.
     # Si SLACK_WEBHOOK_URL está vacía, el canal Slack queda desactivado.
     # Si INCIDENT_EMAIL_RECIPIENTS está vacía, el correo va a los admins

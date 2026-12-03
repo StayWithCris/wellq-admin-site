@@ -40,6 +40,56 @@ class Notification(SQLModel, table=True):
     sender_name: Optional[str]    = Field(default=None)
     created_at: datetime          = Field(default_factory=datetime.utcnow)
     sent_at: Optional[datetime]   = Field(default=None)
+    # Mejora #19 (completada) — envío por comunicado y seguimiento de entrega
+    campaign_id: Optional[str]    = Field(default=None, index=True)
+    recipient_email: Optional[str] = Field(default=None)
+    detail: Optional[str]         = Field(default=None, sa_column=Column(Text))
+
+
+class NotificationTemplate(SQLModel, table=True):
+    """Mejora #19 — Plantilla reutilizable para comunicados a clínicas.
+
+    `subject` y `body` aceptan variables: {{clinica}}, {{contacto}} y {{fecha}}.
+    `channels` es un JSON con los canales sugeridos, p. ej. ["email", "in_app"].
+    """
+    __tablename__ = "notification_templates"
+
+    id: Optional[int]           = Field(default=None, primary_key=True)
+    template_id: str            = Field(unique=True, index=True)
+    name: str                   = Field()
+    subject: str                = Field()
+    body: str                   = Field(sa_column=Column(Text))
+    channels: str               = Field(default='["email", "in_app"]')
+    created_by: Optional[str]   = Field(default=None)
+    created_at: datetime        = Field(default_factory=datetime.utcnow)
+    updated_at: datetime        = Field(default_factory=datetime.utcnow)
+
+
+class NotificationCampaign(SQLModel, table=True):
+    """Mejora #19 — Comunicado enviado a un grupo de clínicas.
+
+    El detalle por clínica y canal queda en `notifications` (campaign_id);
+    aquí se guardan el contenido, la audiencia y los totales de entrega.
+    """
+    __tablename__ = "notification_campaigns"
+
+    id: Optional[int]               = Field(default=None, primary_key=True)
+    campaign_id: str                = Field(unique=True, index=True)
+    template_id: Optional[str]      = Field(default=None, index=True)
+    subject: str                    = Field()
+    body: str                       = Field(sa_column=Column(Text))
+    channels: str                   = Field(default="[]")          # JSON
+    audience: str                   = Field(default="{}")          # JSON {"type": ..., "values": [...]}
+    total_clinics: int              = Field(default=0)
+    email_sent: int                 = Field(default=0)
+    email_failed: int               = Field(default=0)
+    email_skipped: int              = Field(default=0)
+    in_app_delivered: int           = Field(default=0)
+    slack_status: Optional[str]     = Field(default=None)          # sent | failed | skipped
+    status: str                     = Field(default="sending")     # sending | sent | partial | failed
+    created_by: Optional[str]       = Field(default=None)
+    created_at: datetime            = Field(default_factory=datetime.utcnow)
+    completed_at: Optional[datetime] = Field(default=None)
 
 class IncidentNotificationDelivery(SQLModel, table=True):
     """Mejora #19 — Historial de envíos de notificaciones de incidentes.

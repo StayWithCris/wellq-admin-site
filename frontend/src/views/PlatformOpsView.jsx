@@ -11,7 +11,9 @@ import useHasPermission from '../hooks/useHasPermission'; // ← NUEVO: hook de 
 import { InfraCostsPanel } from '../components/platform/InfraCostsPanel'; // Mejora #6 - costos cloud
 import { SyncPanel } from '../components/platform/SyncPanel'; // Recomendación #7 - sincronización programable
 import { TelemetryPanel } from '../components/platform/TelemetryPanel'; // Recomendación #5 - telemetría y registros reales
+import { InfraTopologyPanel } from '../components/platform/InfraTopologyPanel'; // Recomendación #5 - infraestructura y topología
 import { IncidentNotificationsPanel } from '../components/platform/IncidentNotificationsPanel'; // Mejora #19 - notificaciones Email/Slack
+import { ClinicCommunications } from '../components/platform/ClinicCommunications'; // Mejora #19 - comunicados a clínicas
 import { filterAndSortBySearch, hasSearchQuery, matchesSearch } from '../utils/search';
 
 // ─── Design Tokens para Platform Ops ───
@@ -395,10 +397,11 @@ export const PlatformOpsView = ({ apiCosts, apiLatency, apiPose, apiServers, sea
   const showInfrastructure = !searchActive || visibleServers.length > 0 || matchesSearch(searchQuery, t('platform.infrastructure'), 'server', 'infrastructure');
   const showVersions = !searchActive || matchesSearch(searchQuery, t('platform.appVersionDistribution'), t('platform.forceUpdateBtn'), t('platform.users'), 'app', 'version', 'force update');
   const showSync = !searchActive || matchesSearch(searchQuery, t('platform.sync.title'), 'sync', 'sincronización', 'sincronizacion');
-  const showTelemetry = !searchActive || matchesSearch(searchQuery, t('platform.telemetry.title'), 'telemetría', 'telemetria', 'telemetry', 'logs', 'latencia', 'p50', 'p90', 'p99');
+  const showTelemetry = !searchActive || matchesSearch(searchQuery, t('platform.telemetry.title'), t('platform.infra.title'), 'telemetría', 'telemetria', 'telemetry', 'logs', 'latencia', 'p50', 'p90', 'p99', 'cpu', 'ram', 'memoria', 'neon', 'cloud run', 'pool', 'topología', 'topologia');
   const showIncidents = !searchActive || matchesSearch(searchQuery, t('platform.incidents.title'), 'slack', 'email', 'correo', 'incidente', 'incident', 'notificación', 'notificacion');
+  const showComms = !searchActive || matchesSearch(searchQuery, t('platform.comms.title'), 'comunicado', 'plantilla', 'template', 'campaign', 'in-app', 'correo', 'email');
 
-  if (searchActive && visibleCardIds.size === 0 && !showInfrastructure && !showVersions && !showSync && !showTelemetry && !showIncidents) {
+  if (searchActive && visibleCardIds.size === 0 && !showInfrastructure && !showVersions && !showSync && !showTelemetry && !showIncidents && !showComms) {
     return <SearchEmptyState query={searchQuery} />;
   }
 
@@ -535,10 +538,24 @@ export const PlatformOpsView = ({ apiCosts, apiLatency, apiPose, apiServers, sea
         </motion.div>
       )}
 
+      {/* ── Infraestructura en vivo: contenedor, Neon, Cloud Run y topología (Recomendación #5) ── */}
+      {showTelemetry && (
+        <motion.div variants={itemVariants}>
+          <InfraTopologyPanel />
+        </motion.div>
+      )}
+
       {/* ── Notificaciones de incidentes por Email y Slack (Mejora #19) ── */}
       {showIncidents && (
         <motion.div variants={itemVariants}>
           <IncidentNotificationsPanel />
+        </motion.div>
+      )}
+
+      {/* ── Comunicados a clínicas: correo, in-app y Slack (Mejora #19) ── */}
+      {showComms && (
+        <motion.div variants={itemVariants}>
+          <ClinicCommunications />
         </motion.div>
       )}
 

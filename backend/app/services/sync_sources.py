@@ -27,7 +27,7 @@ import asyncio
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Iterable, Optional
+from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -142,10 +142,18 @@ class NeonSnapshotSource:
         self.model = model
         self.column = column
 
-    async def run(self, db: AsyncSession, now: datetime) -> int:
+    async def run(
+        self,
+        db: AsyncSession,
+        now: datetime,
+        clinic_ids: Optional[list[str]] = None,
+    ) -> int:
         stmt = select(self.model)
         if hasattr(self.model, "is_deleted"):
             stmt = stmt.where(self.model.is_deleted.is_(False))
+        # Recomendación #7 — sincronización por clínica: se acota a sus filas.
+        if clinic_ids and hasattr(self.model, "clinic_id"):
+            stmt = stmt.where(self.model.clinic_id.in_(clinic_ids))
         result = await db.execute(stmt)
         return len(result.scalars().all())
 
@@ -469,15 +477,48 @@ def get_mongo_db_or_none() -> Optional[Any]:
         return None
 
 
-async def load_sync_clinics(db: AsyncSession) -> list[Clinic]:
-    """Clínicas vigentes (sin borrado lógico) con su `mongo_clinic_id`."""
-    result = await db.execute(select(Clinic).where(Clinic.is_deleted.is_(False)))
-    return list(result.scalars().all())
+async def load_sync_clinics(
+    db: AsyncSession,
+    clinic_ids: Optional[list[str]] = None,
+) -> list[Clinic]:
+    """Clínicas vigentes (sin borrado lógico) con su `mongo_clinic_id`.
+
+    Con `clinic_ids` se limita a esas clínicas (sincronización por clínica).
+    """
+    stmt = select(Clinic).where(Clinic.is_deleted.is_(False))
+    if clinic_ids:
+        stmt = stmt.where(Clinic.clinic_id.in_(clinic_ids))
+    result = await db.execute(stmt)
+    clinics = list(result.scalars().all())
+    if clinic_ids:
+        # Filtro en Python además del WHERE: la sesión falsa de las pruebas
+        # ignora los filtros SQL.
+        wanted = set(clinic_ids)
+        clinics = [c for c in clinics if getattr(c, "clinic_id", None) in wanted]
+    return clinics
+
+
+# Cantidad total de pasos de una ejecución (una por fuente).
+TOTAL_STEPS = len(SOURCE_SPECS)
+
+ProgressCallback = Callable[[str, int, int], Awaitable[None]]
+
+
+async def _notify(on_progress: Optional[ProgressCallback], key: str, done: int) -> None:
+    """Informa el avance sin que un fallo al informarlo detenga la ejecución."""
+    if on_progress is None:
+        return
+    try:
+        await on_progress(key, done, TOTAL_STEPS)
+    except Exception:  # pragma: no cover - el avance es solo informativo
+        pass
 
 
 async def run_sources(
     db: AsyncSession,
     now: Optional[datetime] = None,
+    clinic_ids: Optional[list[str]] = None,
+    on_progress: Optional[ProgressCallback] = None,
 ) -> SyncResult:
     """Ejecuta todas las fuentes y devuelve el resultado agregado.
 
@@ -486,29 +527,40 @@ async def run_sources(
 
     Cada fuente tiene un timeout configurable (`SOURCE_TIMEOUTS`): si una
     fuente excede su tiempo, se marca como error y la ejecución continúa.
+
+    `clinic_ids` acota la ejecución a esas clínicas (Recomendación #7,
+    programación por clínica). `on_progress(fuente, hechos, total)` se llama
+    después de cada fuente para que el panel muestre el avance.
     """
     moment = now or datetime.utcnow()
     outcome = SyncResult()
+    done = 0
 
     for source in SNAPSHOT_SOURCES:
         timeout = SOURCE_TIMEOUTS.get("neon", DEFAULT_TIMEOUT_MINUTES) * 60
         try:
-            count = await asyncio.wait_for(source.run(db, moment), timeout=timeout)
+            count = await asyncio.wait_for(
+                source.run(db, moment, clinic_ids=clinic_ids), timeout=timeout
+            )
             outcome.add_count(source.key, count)
         except asyncio.TimeoutError:
             outcome.add_error(source.key, f"timeout ({timeout // 60} min)")
         except Exception as exc:
             outcome.add_error(source.key, str(exc))
+        done += 1
+        await _notify(on_progress, source.key, done)
 
     mongo = get_mongo_db_or_none()
     if mongo is None:
         for source in MONGO_SOURCES:
             outcome.add_count(source.key, 0)
             outcome.add_skip(source.key)
+            done += 1
+            await _notify(on_progress, source.key, done)
         return outcome
 
     try:
-        clinics = await load_sync_clinics(db)
+        clinics = await load_sync_clinics(db, clinic_ids)
     except Exception as exc:
         clinics = []
         for source in MONGO_SOURCES:
@@ -526,5 +578,7 @@ async def run_sources(
             outcome.add_error(source.key, f"timeout ({timeout // 60} min)")
         except Exception as exc:
             outcome.add_error(source.key, str(exc))
+        done += 1
+        await _notify(on_progress, source.key, done)
 
     return outcome

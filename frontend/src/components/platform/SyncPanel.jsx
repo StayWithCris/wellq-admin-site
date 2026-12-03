@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   RefreshCw, Play, Loader2, CheckCircle2, AlertTriangle, XCircle, CircleSlash,
@@ -12,7 +12,10 @@ import {
   fetchSyncHistory,
   updateSyncFrequency,
   triggerSyncRun,
+  fetchActiveSyncRun,
+  fetchClinicSyncSchedules,
 } from '../../api/client';
+import { ClinicSyncSchedules } from './ClinicSyncSchedules';
 import { useLanguage } from '../../contexts/LanguageContext';
 import useHasPermission from '../../hooks/useHasPermission';
 import { filterAndSortBySearch } from '../../utils/search';
@@ -28,6 +31,8 @@ import { Skeleton } from '../ui';
 //   PUT  /api/sync/config   cambio de frecuencia (6 / 12 / 24 h)
 //   POST /api/sync/run      sincronización manual
 //   GET  /api/sync/history  historial de ejecuciones
+//   GET  /api/v1/sync/runs/active  avance de la ejecución en curso
+//   GET  /api/v1/sync/clinics      programación por clínica
 //
 // NOTA: las fuentes locales (clínicas, SOAP, tickets) son snapshots: solo se
 // refresca su marca de tiempo. Las fuentes Mongo (pacientes, clínicos) sí
@@ -150,20 +155,28 @@ export const SyncPanel = ({ searchQuery = '' }) => {
   const [savingFrequency, setSavingFrequency] = useState(false);
   const [running, setRunning] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [schedules, setSchedules] = useState([]);
+  const [activeRun, setActiveRun] = useState(null);
+  const [clinicRunning, setClinicRunning] = useState(false);
+  const pollRef = useRef(null);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setError(null);
     try {
-      const [statusRes, configRes, historyRes] = await Promise.all([
+      const [statusRes, configRes, historyRes, schedulesRes, activeRes] = await Promise.all([
         fetchSyncStatus(),
         fetchSyncConfig(),
         fetchSyncHistory({ limit: 8 }),
+        fetchClinicSyncSchedules().catch(() => null),
+        fetchActiveSyncRun().catch(() => null),
       ]);
       setSources(statusRes?.sources ?? []);
       setConfig(configRes ?? null);
       setRuns(historyRes?.data ?? []);
       setFailureAlert(statusRes?.failure_alert ?? null);
+      setSchedules(schedulesRes?.data ?? []);
+      setActiveRun(activeRes?.data ?? null);
     } catch (err) {
       if (!silent) setError(err.message);
     } finally {
@@ -172,6 +185,31 @@ export const SyncPanel = ({ searchQuery = '' }) => {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  // Avance en pantalla: mientras haya una ejecución (propia o programada) se
+  // consulta su progreso cada segundo; al terminar se recarga el panel.
+  const busy = running || clinicRunning || activeRun?.status === 'running';
+  useEffect(() => {
+    if (!busy) return undefined;
+    let wasActive = false;
+    pollRef.current = setInterval(async () => {
+      try {
+        const res = await fetchActiveSyncRun();
+        const current = res?.data ?? null;
+        setActiveRun(current);
+        if (current) wasActive = true;
+        if (!current && wasActive && !running && !clinicRunning) load(true);
+      } catch {
+        /* el avance es informativo: un fallo de consulta no detiene nada */
+      }
+    }, 1000);
+    return () => clearInterval(pollRef.current);
+  }, [busy, running, clinicRunning, load]);
+
+  const clinicNames = useMemo(
+    () => Object.fromEntries(schedules.map((s) => [s.clinic_id, s.clinic_name])),
+    [schedules],
+  );
 
   const visibleSources = useMemo(
     () => filterAndSortBySearch(sources, searchQuery, (s) => [s.name, s.key, s.status]),
@@ -205,6 +243,7 @@ export const SyncPanel = ({ searchQuery = '' }) => {
       toast.error(err.message || t('platform.sync.runFailed'));
     } finally {
       setRunning(false);
+      setActiveRun(null);
     }
   };
 
@@ -289,7 +328,7 @@ export const SyncPanel = ({ searchQuery = '' }) => {
             <button
               type="button"
               onClick={runNow}
-              disabled={running}
+              disabled={busy}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold bg-wellq-cyan text-wellq-black hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
               {running ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
@@ -298,6 +337,35 @@ export const SyncPanel = ({ searchQuery = '' }) => {
           )}
         </div>
       </div>
+
+      {/* Avance de la ejecución en curso */}
+      {activeRun && activeRun.status === 'running' && (
+        <div className="mb-5 rounded-xl bg-wellq-cyan/5 border border-wellq-cyan/20 p-3.5" role="status" aria-live="polite">
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className="flex items-center gap-2 font-semibold text-wellq-dark dark:text-white">
+              <Loader2 size={14} className="animate-spin text-wellq-cyan" />
+              {activeRun.clinic_id
+                ? t('platform.sync.progressClinic', { clinic: clinicNames[activeRun.clinic_id] ?? activeRun.clinic_id })
+                : t('platform.sync.progressAll')}
+            </span>
+            <span className="text-wellq-gray tabular-nums">
+              {t('platform.sync.progressSteps', {
+                done: activeRun.progress_done ?? 0,
+                total: activeRun.progress_total || 5,
+              })}
+              {activeRun.current_step && ENTITY_META[activeRun.current_step]
+                ? ` · ${t(ENTITY_META[activeRun.current_step].labelKey)}`
+                : ''}
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 rounded-full bg-wellq-gray/10 overflow-hidden">
+            <div
+              className="h-full bg-wellq-cyan transition-all duration-500"
+              style={{ width: `${Math.round(((activeRun.progress_done ?? 0) / (activeRun.progress_total || 5)) * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Alerta de fallos consecutivos (#4) */}
       {failureAlert?.alert_active && (
@@ -394,6 +462,16 @@ export const SyncPanel = ({ searchQuery = '' }) => {
         </div>
       )}
 
+      {/* Programación por clínica (#7) */}
+      <ClinicSyncSchedules
+        schedules={schedules}
+        canEdit={canEdit}
+        busy={busy}
+        onChanged={() => load(true)}
+        onRunStart={() => setClinicRunning(true)}
+        onRunEnd={() => { setClinicRunning(false); setActiveRun(null); }}
+      />
+
       {/* Historial */}
       <div className="mt-5 pt-4 border-t border-wellq-gray/10 dark:border-white/5">
         <button
@@ -417,6 +495,7 @@ export const SyncPanel = ({ searchQuery = '' }) => {
                 <thead>
                   <tr className="text-left text-[10px] uppercase tracking-wider text-wellq-gray">
                     <th className="py-2 pr-3 font-bold">{t('platform.sync.trigger')}</th>
+                    <th className="py-2 pr-3 font-bold">{t('platform.sync.clinicCol')}</th>
                     <th className="py-2 pr-3 font-bold">{t('platform.sync.startedAt')}</th>
                     <th className="py-2 pr-3 font-bold">{t('platform.sync.duration')}</th>
                     <th className="py-2 pr-3 font-bold">{t('platform.sync.records')}</th>
@@ -438,6 +517,9 @@ export const SyncPanel = ({ searchQuery = '' }) => {
                               ? t('platform.sync.triggerScheduled')
                               : t('platform.sync.triggerManual')}
                           </span>
+                        </td>
+                        <td className="py-2 pr-3 text-wellq-dark dark:text-white/80 truncate max-w-[160px]">
+                          {run.clinic_id ? (clinicNames[run.clinic_id] ?? run.clinic_id) : t('platform.sync.allClinics')}
                         </td>
                         <td className="py-2 pr-3 text-wellq-dark dark:text-white/80 whitespace-nowrap">
                           {fmtDateTime(run.started_at, locale) ?? '—'}
